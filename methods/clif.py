@@ -37,8 +37,9 @@ def graf_wspolwystepowania(Y):
 
 def graf_korelacji(Y):
     # modyfikacja: korelacja ze znakiem, uwzględnia też wykluczanie się etykiet
-    A = np.corrcoef(Y, rowvar=False)
-    A = np.nan_to_num(A)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        A = np.corrcoef(Y, rowvar=False)
+    A = np.nan_to_num(A)  # etykiety stałe w zbiorze uczącym dają NaN
     np.fill_diagonal(A, 0)
     return A
 
