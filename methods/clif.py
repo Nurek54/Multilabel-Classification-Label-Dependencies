@@ -37,8 +37,9 @@ def graf_wspolwystepowania(Y):
 
 def graf_korelacji(Y):
     # modyfikacja: korelacja ze znakiem, uwzględnia też wykluczanie się etykiet
-    A = np.corrcoef(Y, rowvar=False)
-    A = np.nan_to_num(A)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        A = np.corrcoef(Y, rowvar=False)
+    A = np.nan_to_num(A)  # etykiety stałe w zbiorze uczącym dają NaN
     np.fill_diagonal(A, 0)
     return A
 
@@ -121,6 +122,8 @@ class CLIF(BaseEstimator, ClassifierMixin):
     """
     adjacency: "cooccurrence" (artykuł), "correlation" (modyfikacja), "none" (ablacja)
     standardize: "auto" standaryzuje tylko cechy, które nie są binarne
+    fit(X, Y, X_val, Y_val): jeśli podano zbiór walidacyjny, early stopping korzysta z niego,
+    w przeciwnym razie odkładana jest część validation_fraction danych treningowych
     """
 
     def __init__(self, adjacency="cooccurrence", lambda_le=1.0, d_e=128, d_z=512,
@@ -145,21 +148,26 @@ class CLIF(BaseEstimator, ClassifierMixin):
         X = (X - self.srednia_) / self.odchylenie_
         return torch.tensor(X, dtype=torch.float32)
 
-    def fit(self, X, Y):
+    def fit(self, X, Y, X_val=None, Y_val=None):
         X = np.asarray(X, dtype=float)
         Y = np.asarray(Y, dtype=int)
 
         rng = np.random.default_rng(self.random_state)
         torch.manual_seed(int(rng.integers(1_000_000)))
 
-        # część danych treningowych odkładamy na walidację do early stopping
-        kolejnosc = rng.permutation(len(X))
-        ile_walidacja = int(self.validation_fraction * len(X))
-        idx_wal = kolejnosc[:ile_walidacja]
-        idx_tren = kolejnosc[ile_walidacja:]
+        if X_val is None:
+            # brak osobnego zbioru walidacyjnego, więc odkładamy część danych treningowych
+            kolejnosc = rng.permutation(len(X))
+            ile = int(self.validation_fraction * len(X))
+            X_val, Y_val = X[kolejnosc[:ile]], Y[kolejnosc[:ile]]
+            X, Y = X[kolejnosc[ile:]], Y[kolejnosc[ile:]]
+        else:
+            X_val = np.asarray(X_val, dtype=float)
+            Y_val = np.asarray(Y_val, dtype=int)
+        ile_walidacja = len(X_val)
 
-        self.srednia_ = X[idx_tren].mean(axis=0)
-        self.odchylenie_ = X[idx_tren].std(axis=0)
+        self.srednia_ = X.mean(axis=0)
+        self.odchylenie_ = X.std(axis=0)
         self.odchylenie_[self.odchylenie_ == 0] = 1
         if self.standardize == "auto":
             # standaryzacja rzadkich cech binarnych (medical, enron) pogarszała wyniki
@@ -170,12 +178,12 @@ class CLIF(BaseEstimator, ClassifierMixin):
             self.srednia_[:] = 0
             self.odchylenie_[:] = 1
 
-        X_tren = self._przygotuj_X(X[idx_tren])
-        Y_tren = torch.tensor(Y[idx_tren], dtype=torch.float32)
-        X_wal = self._przygotuj_X(X[idx_wal])
-        Y_wal = torch.tensor(Y[idx_wal], dtype=torch.float32)
+        X_tren = self._przygotuj_X(X)
+        Y_tren = torch.tensor(Y, dtype=torch.float32)
+        X_wal = self._przygotuj_X(X_val)
+        Y_wal = torch.tensor(Y_val, dtype=torch.float32)
 
-        self.A_ = torch.tensor(zbuduj_graf(Y[idx_tren], self.adjacency), dtype=torch.float32)
+        self.A_ = torch.tensor(zbuduj_graf(Y, self.adjacency), dtype=torch.float32)
 
         self.siec_ = SiecCLIF(X.shape[1], Y.shape[1], self.d_e, self.d_z)
         optymalizator = torch.optim.Adam(self.siec_.parameters(), lr=self.lr,
