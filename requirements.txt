@@ -7,3 +7,4 @@ scikit-multilearn>=0.2.0
 liac-arff>=2.5
 requests>=2.31
 torch>=2.0
+iterative-stratification>=0.1.7
