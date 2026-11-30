@@ -4,22 +4,15 @@ import time
 
 import pandas as pd
 import torch
-from sklearn.metrics import hamming_loss, accuracy_score, f1_score
 
 from data import DATASETS, load_dataset
 from methods import CLIF
+from metrics import evaluate
 from .generate_splits import load_splits
 
 RANDOM_SEED = 26600
 RESULTS_DIR = "results/e5"
 ADJACENCY = ["cooccurrence", "correlation", "none"]
-
-metrics = {
-    "hamming_loss":    lambda y, p: hamming_loss(y, p),
-    "subset_accuracy": lambda y, p: accuracy_score(y, p),
-    "macro_F1":        lambda y, p: f1_score(y, p, average="macro", zero_division=0),
-    "micro_F1":        lambda y, p: f1_score(y, p, average="micro", zero_division=0),
-}
 
 
 def main(datasets):
@@ -41,7 +34,8 @@ def main(datasets):
                 start = time.perf_counter()
                 model.fit(X_train, Y_train, X_val=X_val, Y_val=Y_val)
                 fit_time = time.perf_counter() - start
-                Y_pred = model.predict(X_test)
+                Y_proba = model.predict_proba(X_test)
+                Y_pred = (Y_proba >= 0.5).astype(int)
                 row = {
                     "dataset": dataset_name,
                     "split": split_id,
@@ -50,8 +44,7 @@ def main(datasets):
                     "n_epochs": model.n_epochs_,
                     "fit_time_s": fit_time,
                 }
-                for metric_name, metric_fn in metrics.items():
-                    row[metric_name] = metric_fn(Y_test, Y_pred)
+                row.update(evaluate(Y_test, Y_pred, Y_proba))
                 rows.append(row)
                 print(f"{dataset_name} | split {split_id} | {adjacency} done")
 

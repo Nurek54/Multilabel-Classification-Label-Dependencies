@@ -5,13 +5,13 @@ import warnings
 
 import pandas as pd
 from joblib import Parallel, delayed
-from sklearn.metrics import hamming_loss, accuracy_score, f1_score
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
 from data import DATASETS, load_dataset
 from methods import EnsembleClassifierChains
+from metrics import evaluate
 from .generate_splits import load_splits
 
 warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn.svm")
@@ -20,13 +20,6 @@ RANDOM_SEED = 26600
 RESULTS_DIR = "results/e3"
 N_CHAINS = [1, 3, 5, 10, 20, 50]
 N_JOBS = -1  # liczba procesów, -1 = wszystkie rdzenie
-
-metrics = {
-    "hamming_loss":    lambda y, p: hamming_loss(y, p),
-    "subset_accuracy": lambda y, p: accuracy_score(y, p),
-    "macro_F1":        lambda y, p: f1_score(y, p, average="macro", zero_division=0),
-    "micro_F1":        lambda y, p: f1_score(y, p, average="micro", zero_division=0),
-}
 
 
 def run_split(dataset_name, split_id, s, X, Y):
@@ -46,7 +39,8 @@ def run_split(dataset_name, split_id, s, X, Y):
     rows = []
     for m in N_CHAINS:
         ecc.chains_ = all_chains[:m]
-        Y_pred = ecc.predict(X_test)
+        Y_proba = ecc.predict_proba(X_test)
+        Y_pred = (Y_proba >= 0.5).astype(int)
         row = {
             "dataset": dataset_name,
             "split": split_id,
@@ -55,8 +49,7 @@ def run_split(dataset_name, split_id, s, X, Y):
             "n_chains": m,
             "fit_time_s": time_per_chain * m,
         }
-        for metric_name, metric_fn in metrics.items():
-            row[metric_name] = metric_fn(Y_test, Y_pred)
+        row.update(evaluate(Y_test, Y_pred, Y_proba))
         rows.append(row)
     print(f"{dataset_name} | split {split_id} done", flush=True)
     return rows
