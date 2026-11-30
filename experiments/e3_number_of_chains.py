@@ -23,6 +23,8 @@ N_JOBS = -1  # liczba procesów, -1 = wszystkie rdzenie
 
 
 def run_split(dataset_name, split_id, s, X, Y):
+    # każdy fold liczy się w osobnym procesie, który nie dziedziczy filtrów ostrzeżeń
+    warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn.svm")
     svm = make_pipeline(StandardScaler(), SVC(kernel="rbf", probability=True, random_state=RANDOM_SEED))
     X_train, Y_train = X[s["train_inner"]], Y[s["train_inner"]]
     X_test, Y_test = X[s["test"]], Y[s["test"]]
