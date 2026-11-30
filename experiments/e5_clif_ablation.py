@@ -3,6 +3,7 @@ import sys
 import time
 
 import pandas as pd
+import torch
 from sklearn.metrics import hamming_loss, accuracy_score, f1_score
 
 from data import DATASETS, load_dataset
@@ -23,6 +24,7 @@ metrics = {
 
 def main(datasets):
     os.makedirs(RESULTS_DIR, exist_ok=True)
+    print("CLIF liczy na:", "GPU" if torch.cuda.is_available() else "CPU")
 
     for dataset_name in datasets:
         X, Y = load_dataset(dataset_name)
