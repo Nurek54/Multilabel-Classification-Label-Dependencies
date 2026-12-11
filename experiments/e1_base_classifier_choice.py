@@ -1,24 +1,27 @@
-from data import DATASETS, load_dataset
-from .generate_splits import load_splits
-from sklearn.linear_model import LogisticRegression
-from methods import BinaryRelevance, ClassifierChain, EnsembleClassifierChains
 import os
-from sklearn.pipeline import make_pipeline
-from sklearn.tree import DecisionTreeClassifier
+import sys
+import warnings
+
+import pandas as pd
+from joblib import Parallel, delayed
+from sklearn.base import clone
+from sklearn.linear_model import LogisticRegression
 from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
-from sklearn.base import clone
-import pandas as pd
-from metrics import evaluate
+from sklearn.tree import DecisionTreeClassifier
 
-# mute FutureWarning: The `probability` parameter was deprecated in 1.9 and will be removed in version 1.11. Use `CalibratedClassifierCV(SVC(), ensemble=False)` instead of `SVC(probability=True)`
-import warnings
+from data import DATASETS, load_dataset
+from methods import BinaryRelevance, ClassifierChain, EnsembleClassifierChains
+from metrics import evaluate
+from .generate_splits import load_splits
+
 warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn.svm")
 
 RANDOM_SEED = 26600
 RESULTS_DIR = "results/e1"
-os.makedirs(RESULTS_DIR, exist_ok=True)
+N_JOBS = -1  # liczba procesów, -1 = wszystkie rdzenie
 
 multilabel_methods = {
     "BR":  lambda base: BinaryRelevance(base_estimator=base),
@@ -34,30 +37,44 @@ base_classifiers = {
     "SVM": make_pipeline(StandardScaler(), SVC(kernel="rbf", probability=True, random_state=RANDOM_SEED)),
 }
 
-for dataset_name in DATASETS:
-    X, Y = load_dataset(dataset_name)
-    splits = load_splits(dataset_name)
-    rows = []
 
-    for split_id, s in enumerate(splits):
-        X_train, Y_train = X[s["train_inner"]], Y[s["train_inner"]]
-        X_val,   Y_val   = X[s["val"]],         Y[s["val"]]
-        X_test,  Y_test  = X[s["test"]],        Y[s["test"]]
+def run_one(dataset_name, split_id, s, method_name, clf_name, X, Y):
+    # każde zadanie liczy się w osobnym procesie, który nie dziedziczy filtrów ostrzeżeń
+    warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn.svm")
+    X_train, Y_train = X[s["train_inner"]], Y[s["train_inner"]]
+    X_test, Y_test = X[s["test"]], Y[s["test"]]
 
-        for method_name, make_method in multilabel_methods.items():
-            for clf_name, base_clf in base_classifiers.items():
-                model = make_method(clone(base_clf))
-                model.fit(X_train, Y_train)
-                Y_proba = model.predict_proba(X_test)
-                Y_pred = model.predict(X_test)
-                row = {
-                    "dataset": dataset_name,
-                    "split": split_id,
-                    "method": method_name,
-                    "base_classifier": clf_name,
-                }
-                row.update(evaluate(Y_test, Y_pred, Y_proba))
-                rows.append(row)
-                print(f"{dataset_name} | split {split_id} | {method_name} | {clf_name} done")
+    model = multilabel_methods[method_name](clone(base_classifiers[clf_name]))
+    model.fit(X_train, Y_train)
+    Y_proba = model.predict_proba(X_test)
+    Y_pred = (Y_proba >= 0.5).astype(int)
 
-    pd.DataFrame(rows).to_csv(f"{RESULTS_DIR}/{dataset_name}.csv", index=False)
+    row = {
+        "dataset": dataset_name,
+        "split": split_id,
+        "method": method_name,
+        "base_classifier": clf_name,
+    }
+    row.update(evaluate(Y_test, Y_pred, Y_proba))
+    return row
+
+
+def main(datasets):
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+
+    for dataset_name in datasets:
+        X, Y = load_dataset(dataset_name)
+        splits = load_splits(dataset_name)
+
+        # każda kombinacja (fold, metoda, klasyfikator bazowy) to niezależne zadanie
+        rows = Parallel(n_jobs=N_JOBS, verbose=10)(
+            delayed(run_one)(dataset_name, split_id, s, method_name, clf_name, X, Y)
+            for split_id, s in enumerate(splits)
+            for method_name in multilabel_methods
+            for clf_name in base_classifiers
+        )
+        pd.DataFrame(rows).to_csv(f"{RESULTS_DIR}/{dataset_name}.csv", index=False)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:] or DATASETS)

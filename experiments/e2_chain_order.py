@@ -1,18 +1,29 @@
-from data import DATASETS, load_dataset
-from .generate_splits import load_splits
-from methods import ClassifierChain
+import itertools
 import os
+import sys
+import time
+import warnings
+
+import numpy as np
+import pandas as pd
+from joblib import Parallel, delayed
+from scipy.special import factorial
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
-from sklearn.base import clone
-import pandas as pd
-from scipy.special import factorial
-import itertools
-import numpy as np
+
+from data import DATASETS, load_dataset
+from methods import ClassifierChain
 from metrics import evaluate
-from joblib import Parallel, delayed
-import time
+from .generate_splits import load_splits
+
+warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn.svm")
+
+RANDOM_SEED = 26600
+RESULTS_DIR = "results/e2"
+N_JOBS = -1  # liczba procesów, -1 = wszystkie rdzenie
+N_PERMUTATIONS = 100  # dla zbiorów z 6 etykietami sprawdzamy wszystkie 6! = 720
+
 
 def make_permutations(n_labels, n_perms, seed):
     if n_perms >= factorial(n_labels):
@@ -27,17 +38,15 @@ def make_permutations(n_labels, n_perms, seed):
             perms.append(list(p))
     return perms
 
-def run_one(dataset_name, split_id, s, perm_id, order, X, Y, svm, seed):
-    # mute FutureWarning: The `probability` parameter was deprecated in 1.9 and will be removed in version 1.11. Use `CalibratedClassifierCV(SVC(), ensemble=False)` instead of `SVC(probability=True)`
-    import warnings
-    warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn.svm")
-    X_train, Y_train = X[s["train_inner"]], Y[s["train_inner"]]
-    X_test,  Y_test  = X[s["test"]],        Y[s["test"]]
 
-    model = ClassifierChain(base_estimator=clone(svm), order=order, random_state=seed)
+def run_one(dataset_name, split_id, s, perm_id, order, X, Y):
+    # każde zadanie liczy się w osobnym procesie, który nie dziedziczy filtrów ostrzeżeń
+    warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn.svm")
+    svm = make_pipeline(StandardScaler(), SVC(kernel="rbf", probability=True, random_state=RANDOM_SEED))
+    X_train, Y_train = X[s["train_inner"]], Y[s["train_inner"]]
+
+    model = ClassifierChain(base_estimator=svm, order=order, random_state=RANDOM_SEED)
     model.fit(X_train, Y_train)
-    Y_proba = model.predict_proba(X_test)
-    Y_pred = model.predict(X_test)
 
     row = {
         "dataset": dataset_name,
@@ -47,40 +56,40 @@ def run_one(dataset_name, split_id, s, perm_id, order, X, Y, svm, seed):
         "method": "CC",
         "base_classifier": "SVM",
     }
-    row.update(evaluate(Y_test, Y_pred, Y_proba))
+    # miary testowe pod zwykłymi nazwami, walidacyjne z przedrostkiem val_
+    # (walidacja służy do sprawdzenia, czy kolejność wybrana na niej sprawdza się na teście)
+    for part, prefix in (("test", ""), ("val", "val_")):
+        X_part, Y_part = X[s[part]], Y[s[part]]
+        Y_proba = model.predict_proba(X_part)
+        Y_pred = (Y_proba >= 0.5).astype(int)
+        row.update({prefix + name: value for name, value in evaluate(Y_part, Y_pred, Y_proba).items()})
     return row
 
-def main():
-    RANDOM_SEED = 26600
-    RESULTS_DIR = "results/e2"
-    N_JOBS = -1  # liczba procesów, -1 = wszystkie rdzenie
 
+def main(datasets):
     os.makedirs(RESULTS_DIR, exist_ok=True)
+    timings = []
 
-    svm = make_pipeline(StandardScaler(), SVC(kernel="rbf", probability=True, random_state=RANDOM_SEED))
-
-    for dataset_name in DATASETS:
+    for dataset_name in datasets:
         start = time.perf_counter()
-
         X, Y = load_dataset(dataset_name)
         splits = load_splits(dataset_name)
+        n_labels = Y.shape[1]
+        n_perms = int(factorial(n_labels)) if n_labels <= 6 else N_PERMUTATIONS
+        permutations = make_permutations(n_labels, n_perms, RANDOM_SEED)
 
-        permutations_count = 100
-        if dataset_name in ("emotions", "scene"):
-            permutations_count = int(factorial(6))
-
-        permutations = make_permutations(Y.shape[1], permutations_count, RANDOM_SEED)
-
+        # każda para (fold, kolejność etykiet) to niezależne zadanie
         rows = Parallel(n_jobs=N_JOBS, verbose=10)(
-            delayed(run_one)(dataset_name, split_id, s, perm_id, order, X, Y, svm, RANDOM_SEED)
+            delayed(run_one)(dataset_name, split_id, s, perm_id, order, X, Y)
             for split_id, s in enumerate(splits)
             for perm_id, order in enumerate(permutations)
         )
         pd.DataFrame(rows).to_csv(f"{RESULTS_DIR}/{dataset_name}.csv", index=False)
 
-        elapsed = time.perf_counter() - start
-        timing_path = f"{RESULTS_DIR}/timing.csv"
-        pd.DataFrame([{"dataset": dataset_name, "n_perms": len(permutations), "seconds": round(elapsed, 1)}]).to_csv(timing_path, mode="a", header=not os.path.exists(timing_path), index=False)
+        timings.append({"dataset": dataset_name, "n_perms": len(permutations),
+                        "seconds": round(time.perf_counter() - start, 1)})
+        pd.DataFrame(timings).to_csv(f"{RESULTS_DIR}/timing.csv", index=False)
+
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:] or DATASETS)
