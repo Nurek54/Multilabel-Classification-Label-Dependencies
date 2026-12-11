@@ -1,0 +1,7 @@
+dataset,n_perms,seconds
+emotions,720,52.5
+scene,720,621.8
+yeast,100,183.5
+birds,100,20.0
+medical,100,409.9
+enron,100,946.8
