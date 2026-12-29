@@ -53,6 +53,11 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
 
         return torch.stack(label_probabilites, dim=1) # (n, L) = probability for every label for every example
 
+    def _label_losses(self, Y, P):
+        P = torch.clip(P, 1e-12, 1 - 1e-12)
+        H = -torch.log(P) * Y + (-1) * torch.log(1-P) * (1-Y)
+        return H
+
     def _loss():
         pass
 
