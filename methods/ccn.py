@@ -63,8 +63,18 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
         L = 1 / (H.shape[0] * pow(H.shape[1], 1/q)) * torch.sum(L_i)
         return L
 
-    def _loss():
-        pass
+    def _loss(self, X, Y, b, W, C):
+        P = self._forward(X, b, W, C)
+        H = self._label_losses(Y, P)
+        data_loss = self._data_loss(H, self.q)
+        m = X.shape[1]
+        L = Y.shape[1]
+        r = m * L + L*(L-1)/2 # total number of elements in W and C (we treat C as lower triangular matrix)
+        
+        lower_triangular_C = torch.tril(C, -1)
+        # Equation (3) in section 3.2.1
+        final_loss = data_loss + (self.alpha / r) * ( pow(torch.norm(W), 2) + pow(torch.norm(lower_triangular_C.T.flatten()), 2))
+        return final_loss
 
     def _fit_params():
         pass
