@@ -25,21 +25,33 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
     def _init_params(self, m, L):
         if self.init == "zeros":
             b = torch.zeros((L,), dtype=torch.float64, requires_grad=True) # label bias
-            W = torch.zeros((L, m), dtype=torch.float64, requires_grad=True) # relation between labels and features
+            W = torch.zeros((m, L), dtype=torch.float64, requires_grad=True) # relation between labels and features
             C = torch.zeros((L, L), dtype=torch.float64, requires_grad=True) # dependencies between labels
         elif self.init == "random":
             gen = torch.Generator().manual_seed(self.random_state)
             b = torch.randn((L,), generator=gen, dtype=torch.float64) * self.random_init_scale
             b.requires_grad_()
-            W = torch.randn((L, m), generator=gen, dtype=torch.float64) * self.random_init_scale
+            W = torch.randn((m, L), generator=gen, dtype=torch.float64) * self.random_init_scale
             W.requires_grad_()
             C = torch.randn((L, L), generator=gen, dtype=torch.float64) * self.random_init_scale
             C.requires_grad_()
         return (b, W, C)
         
 
-    def _forward():
-        pass
+    def _forward(self, X, b, W, C):
+        L = W.shape[1]
+        z0 = b + X @ W
+        p0 = torch.sigmoid(z0[:, 0])
+        label_probabilites = [p0]
+
+        for label in range(1, L):
+            # Equation (2) in section 3.1. Delta function in this case is just standard multiplication as suggested in equation (4)
+            previous = torch.stack(label_probabilites, dim=1)
+            z_label = z0[:, label] + previous @ C[label, 0:label]
+            p_label = torch.sigmoid(z_label)
+            label_probabilites.append(p_label)
+
+        return torch.stack(label_probabilites, dim=1) # (n, L) = probability for every label for every example
 
     def _loss():
         pass
