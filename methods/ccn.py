@@ -76,8 +76,17 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
         final_loss = data_loss + (self.alpha / r) * ( pow(torch.norm(W), 2) + pow(torch.norm(lower_triangular_C.T.flatten()), 2))
         return final_loss
 
-    def _fit_params():
-        pass
+    def _fit_params(self, X, Y, b, W, C):
+        def closure():
+            lbfgs.zero_grad()
+            objective = self._loss(X, Y, b, W, C)
+            objective.backward()
+            return objective
+        
+        lbfgs = torch.optim.LBFGS(params=[b, W, C], max_iter=self.max_iter, tolerance_change=self.tol, line_search_fn="strong_wolfe")
+        lbfgs.step(closure)
+        with torch.no_grad():
+            self.loss_ = self._loss(X, Y, b, W, C).item()
 
     def fit():
         pass
