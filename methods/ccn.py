@@ -58,6 +58,11 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
         H = -torch.log(P) * Y + (-1) * torch.log(1-P) * (1-Y)
         return H
 
+    def _data_loss(self, H, q):
+        L_i = pow( torch.sum( pow( torch.abs(H), q), dim=1 ), 1/q)
+        L = 1 / (H.shape[0] * pow(H.shape[1], 1/q)) * torch.sum(L_i)
+        return L
+
     def _loss():
         pass
 
