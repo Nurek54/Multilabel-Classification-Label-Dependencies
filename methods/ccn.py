@@ -1,5 +1,7 @@
 from sklearn.base import BaseEstimator, ClassifierMixin
 import torch 
+from sklearn.utils.validation import check_X_y, check_array, check_is_fitted
+import numpy as np
 
 class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
     def __init__(
@@ -88,11 +90,33 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
         with torch.no_grad():
             self.loss_ = self._loss(X, Y, b, W, C).item()
 
-    def fit():
-        pass
+    def fit(self, X, Y):
+        X, Y = check_X_y(X, Y, multi_output=True)
+        X = torch.tensor(X, dtype=torch.float64)
+        Y = torch.tensor(Y, dtype=torch.float64)
+        m = X.shape[1]
+        L = Y.shape[1]
 
-    def predict_proba():
-        pass
+        b, W, C = self._init_params(m, L)
+        self._fit_params(X, Y, b, W, C)
+        self.coef_ = {
+            "b": b.detach().cpu().numpy(),
+            "W": W.detach().cpu().numpy(),
+            "C": np.tril(C.detach().cpu().numpy(), -1),
+        }
+        return self
 
-    def predict():
-        pass
+    def predict_proba(self, X):
+        check_is_fitted(self)
+        X = check_array(X)
+        X = torch.tensor(X, dtype=torch.float64)
+
+        b = torch.from_numpy(self.coef_["b"])
+        W = torch.from_numpy(self.coef_["W"])
+        C = torch.from_numpy(self.coef_["C"])
+
+        with torch.no_grad():
+            return self._forward(X, b, W, C).numpy()
+    
+    def predict(self, X):
+        return (self.predict_proba(X) >= 0.5).astype(int)
