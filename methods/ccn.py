@@ -13,7 +13,8 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
             label_order=None,
             init="zeros",
             random_state=None,
-            random_init_scale=0.1
+            random_init_scale=0.1,
+            use_chain=True
         ):
         self.q = q
         self.alpha = alpha
@@ -23,6 +24,7 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
         self.init = init
         self.random_state = random_state
         self.random_init_scale = random_init_scale
+        self.use_chain = use_chain
 
     def _init_params(self, m, L):
         if self.init == "zeros":
@@ -35,8 +37,11 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
             b.requires_grad_()
             W = torch.randn((m, L), generator=gen, dtype=torch.float64) * self.random_init_scale
             W.requires_grad_()
-            C = torch.randn((L, L), generator=gen, dtype=torch.float64) * self.random_init_scale
-            C.requires_grad_()
+            if self.use_chain == True:
+                C = torch.randn((L, L), generator=gen, dtype=torch.float64) * self.random_init_scale
+                C.requires_grad_()
+            else:
+                C = torch.zeros((L, L), dtype=torch.float64, requires_grad=True)
         params = {}
         params["b"] = b
         params["W"] = W
@@ -77,14 +82,19 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
 
     def _penalty(self, params):
         W = params["W"]
-        C = params["C"]
         m = W.shape[0]
         L = W.shape[1]
-        r = m * L + L*(L-1)/2 # total number of elements in W and C (we treat C as lower triangular matrix)
 
-        lower_triangular_C = torch.tril(C, -1)
+        if self.use_chain == True:
+            C = params["C"]
+            r = m * L + L*(L-1)/2 # total number of elements in W and C (we treat C as lower triangular matrix)
+            lower_triangular_C = torch.tril(C, -1)
+            return (self.alpha / r) * ( pow(torch.norm(W), 2) + pow(torch.norm(lower_triangular_C.T.flatten()), 2))
+        else:
+            r = m * L
+            return (self.alpha / r) * ( pow(torch.norm(W), 2) )
 
-        return (self.alpha / r) * ( pow(torch.norm(W), 2) + pow(torch.norm(lower_triangular_C.T.flatten()), 2))
+
 
     def _loss(self, X, Y, params):
         P = self._forward(X, params)
@@ -101,8 +111,13 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
             objective = self._loss(X, Y, params)
             objective.backward()
             return objective
-        
-        lbfgs = torch.optim.LBFGS(params=list(params.values()), max_iter=self.max_iter, tolerance_change=self.tol, line_search_fn="strong_wolfe")
+
+        if self.use_chain == True:
+            p = list(params.values())
+        else:
+            p = [v for k, v in params.items() if k != "C"]
+
+        lbfgs = torch.optim.LBFGS(params=p, max_iter=self.max_iter, tolerance_change=self.tol, line_search_fn="strong_wolfe")
         lbfgs.step(closure)
         with torch.no_grad():
             self.loss_ = self._loss(X, Y, params).item()
