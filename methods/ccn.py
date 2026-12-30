@@ -37,10 +37,19 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
             W.requires_grad_()
             C = torch.randn((L, L), generator=gen, dtype=torch.float64) * self.random_init_scale
             C.requires_grad_()
-        return (b, W, C)
+        params = {}
+        params["b"] = b
+        params["W"] = W
+        params["C"] = C
+
+        return params
         
 
-    def _forward(self, X, b, W, C):
+    def _forward(self, X, params):
+        W = params["W"]
+        b = params["b"]
+        C = params["C"]
+
         L = W.shape[1]
         z0 = b + X @ W
         p0 = torch.sigmoid(z0[:, 0])
@@ -65,30 +74,38 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
         L = 1 / (H.shape[0] * pow(H.shape[1], 1/q)) * torch.sum(L_i)
         return L
 
-    def _loss(self, X, Y, b, W, C):
-        P = self._forward(X, b, W, C)
+
+    def _penalty(self, params):
+        W = params["W"]
+        C = params["C"]
+        m = W.shape[0]
+        L = W.shape[1]
+        r = m * L + L*(L-1)/2 # total number of elements in W and C (we treat C as lower triangular matrix)
+
+        lower_triangular_C = torch.tril(C, -1)
+
+        return (self.alpha / r) * ( pow(torch.norm(W), 2) + pow(torch.norm(lower_triangular_C.T.flatten()), 2))
+
+    def _loss(self, X, Y, params):
+        P = self._forward(X, params)
         H = self._label_losses(Y, P)
         data_loss = self._data_loss(H, self.q)
-        m = X.shape[1]
-        L = Y.shape[1]
-        r = m * L + L*(L-1)/2 # total number of elements in W and C (we treat C as lower triangular matrix)
         
-        lower_triangular_C = torch.tril(C, -1)
         # Equation (3) in section 3.2.1
-        final_loss = data_loss + (self.alpha / r) * ( pow(torch.norm(W), 2) + pow(torch.norm(lower_triangular_C.T.flatten()), 2))
+        final_loss = data_loss + self._penalty(params)
         return final_loss
 
-    def _fit_params(self, X, Y, b, W, C):
+    def _fit_params(self, X, Y, params):
         def closure():
             lbfgs.zero_grad()
-            objective = self._loss(X, Y, b, W, C)
+            objective = self._loss(X, Y, params)
             objective.backward()
             return objective
         
-        lbfgs = torch.optim.LBFGS(params=[b, W, C], max_iter=self.max_iter, tolerance_change=self.tol, line_search_fn="strong_wolfe")
+        lbfgs = torch.optim.LBFGS(params=list(params.values()), max_iter=self.max_iter, tolerance_change=self.tol, line_search_fn="strong_wolfe")
         lbfgs.step(closure)
         with torch.no_grad():
-            self.loss_ = self._loss(X, Y, b, W, C).item()
+            self.loss_ = self._loss(X, Y, params).item()
 
     def fit(self, X, Y):
         X, Y = check_X_y(X, Y, multi_output=True)
@@ -97,13 +114,16 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
         m = X.shape[1]
         L = Y.shape[1]
 
-        b, W, C = self._init_params(m, L)
-        self._fit_params(X, Y, b, W, C)
-        self.coef_ = {
-            "b": b.detach().cpu().numpy(),
-            "W": W.detach().cpu().numpy(),
-            "C": np.tril(C.detach().cpu().numpy(), -1),
-        }
+        params = self._init_params(m, L)
+        self._fit_params(X, Y, params)
+
+        self.coef_ = {}
+        for key in params:
+            if key == "C":
+                self.coef_[key] = np.tril(params[key].detach().cpu().numpy(), -1) 
+            else:
+                self.coef_[key] = params[key].detach().cpu().numpy()
+
         return self
 
     def predict_proba(self, X):
@@ -111,12 +131,12 @@ class ClassifierChainNetwork(BaseEstimator, ClassifierMixin):
         X = check_array(X)
         X = torch.tensor(X, dtype=torch.float64)
 
-        b = torch.from_numpy(self.coef_["b"])
-        W = torch.from_numpy(self.coef_["W"])
-        C = torch.from_numpy(self.coef_["C"])
+        params = {}
+        for key in self.coef_:
+            params[key] = torch.from_numpy(self.coef_[key])
 
         with torch.no_grad():
-            return self._forward(X, b, W, C).numpy()
+            return self._forward(X, params).numpy()
     
     def predict(self, X):
         return (self.predict_proba(X) >= 0.5).astype(int)
