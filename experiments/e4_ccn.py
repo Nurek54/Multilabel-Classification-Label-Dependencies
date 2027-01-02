@@ -47,7 +47,7 @@ def main(datasets):
             X_test,  Y_test  = X[s["test"]],        Y[s["test"]]
 
             q_search = [1, 1.5, 2, 3, 5]
-            alpha_search = [0.0001, 0.001, 0.01, 0.05, 0.1, 0.25]
+            alpha_search = [0.01, 0.05, 0.25, 1, 5, 20]
             hidden_units_search = [4, 8, 16]
 
             for clf in MODELS:
