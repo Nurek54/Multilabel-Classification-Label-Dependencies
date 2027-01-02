@@ -16,26 +16,26 @@ import torch
 import torch.nn as nn
 from sklearn.base import BaseEstimator, ClassifierMixin
 
-NACHYLENIE = 0.1
+LEAKY_RELU_SLOPE = 0.1
 
 
-def graf_wspolwystepowania(Y):
+def cooccurrence_graph(Y):
     # A[i][j] = (P(j | i) + P(i | j)) / 2
-    liczba_etykiet = Y.shape[1]
-    ile_razy = Y.sum(axis=0)
-    razem = Y.T @ Y
+    n_labels = Y.shape[1]
+    label_counts = Y.sum(axis=0)
+    pair_counts = Y.T @ Y
 
-    P = np.zeros((liczba_etykiet, liczba_etykiet))
-    for i in range(liczba_etykiet):
-        if ile_razy[i] > 0:
-            P[i] = razem[i] / ile_razy[i]
+    P = np.zeros((n_labels, n_labels))
+    for i in range(n_labels):
+        if label_counts[i] > 0:
+            P[i] = pair_counts[i] / label_counts[i]
 
     A = (P + P.T) / 2
     np.fill_diagonal(A, 0)
     return A
 
 
-def graf_korelacji(Y):
+def correlation_graph(Y):
     # modyfikacja: korelacja ze znakiem, uwzględnia też wykluczanie się etykiet
     with np.errstate(invalid="ignore", divide="ignore"):
         A = np.corrcoef(Y, rowvar=False)
@@ -44,78 +44,78 @@ def graf_korelacji(Y):
     return A
 
 
-def zbuduj_graf(Y, rodzaj):
-    if rodzaj == "cooccurrence":
-        return graf_wspolwystepowania(Y)
-    if rodzaj == "correlation":
-        return graf_korelacji(Y)
-    if rodzaj == "none":
+def build_label_graph(Y, graph_type):
+    if graph_type == "cooccurrence":
+        return cooccurrence_graph(Y)
+    if graph_type == "correlation":
+        return correlation_graph(Y)
+    if graph_type == "none":
         return np.zeros((Y.shape[1], Y.shape[1]))
     raise ValueError("adjacency musi być: 'cooccurrence', 'correlation' albo 'none'")
 
 
-class WarstwaGIN(nn.Module):
+class GINLayer(nn.Module):
 
-    def __init__(self, wymiar_wej, wymiar_wyj):
+    def __init__(self, in_dim, out_dim):
         super().__init__()
         self.eps = nn.Parameter(torch.zeros(1))
-        self.siec = nn.Sequential(
-            nn.Linear(wymiar_wej, wymiar_wyj),
-            nn.BatchNorm1d(wymiar_wyj),
-            nn.LeakyReLU(NACHYLENIE),
-            nn.Linear(wymiar_wyj, wymiar_wyj),
-            nn.BatchNorm1d(wymiar_wyj),
-            nn.LeakyReLU(NACHYLENIE),
+        self.mlp = nn.Sequential(
+            nn.Linear(in_dim, out_dim),
+            nn.BatchNorm1d(out_dim),
+            nn.LeakyReLU(LEAKY_RELU_SLOPE),
+            nn.Linear(out_dim, out_dim),
+            nn.BatchNorm1d(out_dim),
+            nn.LeakyReLU(LEAKY_RELU_SLOPE),
         )
 
     def forward(self, H, A):
-        return self.siec((1 + self.eps) * H + A @ H)
+        return self.mlp((1 + self.eps) * H + A @ H)
 
 
-class SiecCLIF(nn.Module):
+class CLIFNetwork(nn.Module):
 
-    def __init__(self, liczba_cech, liczba_etykiet, d_e, d_z):
+    def __init__(self, n_features, n_labels, d_e, d_z):
         super().__init__()
-        self.register_buffer("H0", torch.randn(liczba_etykiet, liczba_etykiet))
+        self.register_buffer("H0", torch.randn(n_labels, n_labels))
 
-        self.gin1 = WarstwaGIN(liczba_etykiet, d_e)
-        self.gin2 = WarstwaGIN(d_e, d_e)
+        self.gin1 = GINLayer(n_labels, d_e)
+        self.gin2 = GINLayer(d_e, d_e)
 
-        self.warstwa_cech = nn.Linear(liczba_cech, d_z)
-        self.warstwa_waznosci = nn.Linear(d_e, d_z)
-        self.warstwa_wyjsciowa = nn.Linear(d_z, d_z)
+        self.feature_layer = nn.Linear(n_features, d_z)
+        self.importance_layer = nn.Linear(d_e, d_z)
+        self.output_layer = nn.Linear(d_z, d_z)
         # osobny klasyfikator liniowy dla każdej etykiety, trzymany jako jedna macierz wag
-        self.wagi_klasyfikatorow = nn.Parameter(torch.empty(liczba_etykiet, d_z))
-        self.bias_klasyfikatorow = nn.Parameter(torch.zeros(liczba_etykiet))
+        self.classifier_weights = nn.Parameter(torch.empty(n_labels, d_z))
+        self.classifier_bias = nn.Parameter(torch.zeros(n_labels))
 
-        for warstwa in self.modules():
-            if isinstance(warstwa, nn.Linear):
-                nn.init.kaiming_normal_(warstwa.weight, a=NACHYLENIE)
-                nn.init.zeros_(warstwa.bias)
-        nn.init.kaiming_normal_(self.wagi_klasyfikatorow, a=NACHYLENIE)
+        for layer in self.modules():
+            if isinstance(layer, nn.Linear):
+                nn.init.kaiming_normal_(layer.weight, a=LEAKY_RELU_SLOPE)
+                nn.init.zeros_(layer.bias)
+        nn.init.kaiming_normal_(self.classifier_weights, a=LEAKY_RELU_SLOPE)
 
-    def wektory_etykiet(self, A):
+    def compute_label_embeddings(self, A):
         H1 = self.gin1(self.H0, A)
         H2 = self.gin2(H1, A)
         return H2 + H1
 
     def forward(self, x, A):
-        E = self.wektory_etykiet(A)
-        x_z = nn.functional.leaky_relu(self.warstwa_cech(x), NACHYLENIE)
+        E = self.compute_label_embeddings(A)
+        x_z = nn.functional.leaky_relu(self.feature_layer(x), LEAKY_RELU_SLOPE)
 
-        # wszystkie etykiety naraz: waznosc ma wymiar (etykiety, d_z), z ma (próbki, etykiety, d_z)
-        waznosc = torch.sigmoid(self.warstwa_waznosci(E))
-        z = nn.functional.leaky_relu(self.warstwa_wyjsciowa(x_z[:, None, :] * waznosc[None]), NACHYLENIE)
-        logity = (z * self.wagi_klasyfikatorow).sum(dim=2) + self.bias_klasyfikatorow
-        return logity, E
+        # wszystkie etykiety naraz: importance ma wymiar (etykiety, d_z), z ma (próbki, etykiety, d_z)
+        importance = torch.sigmoid(self.importance_layer(E))
+        z = nn.functional.leaky_relu(self.output_layer(x_z[:, None, :] * importance[None]), LEAKY_RELU_SLOPE)
+        logits = (z * self.classifier_weights).sum(dim=2) + self.classifier_bias
+        return logits, E
 
 
-def strata_wektorow_etykiet(E, A):
+def label_embedding_loss(E, A):
     # podobieństwo cosinusowe wektorów etykiet powinno odpowiadać grafowi A + I
     E_norm = E / E.norm(dim=1, keepdim=True)
-    podobienstwo = E_norm @ E_norm.T
-    cel = A + torch.eye(A.shape[0], device=A.device)
-    return ((podobienstwo - cel) ** 2).mean()
+    similarity = E_norm @ E_norm.T
+    target = A + torch.eye(A.shape[0], device=A.device)
+    return ((similarity - target) ** 2).mean()
 
 
 class CLIF(BaseEstimator, ClassifierMixin):
@@ -146,8 +146,8 @@ class CLIF(BaseEstimator, ClassifierMixin):
         self.random_state = random_state
         self.verbose = verbose
 
-    def _przygotuj_X(self, X):
-        X = (X - self.srednia_) / self.odchylenie_
+    def _prepare_X(self, X):
+        X = (X - self.mean_) / self.std_
         return torch.tensor(X, dtype=torch.float32, device=self.device_)
 
     def fit(self, X, Y, X_val=None, Y_val=None):
@@ -164,90 +164,90 @@ class CLIF(BaseEstimator, ClassifierMixin):
 
         if X_val is None:
             # brak osobnego zbioru walidacyjnego, więc odkładamy część danych treningowych
-            kolejnosc = rng.permutation(len(X))
-            ile = int(self.validation_fraction * len(X))
-            X_val, Y_val = X[kolejnosc[:ile]], Y[kolejnosc[:ile]]
-            X, Y = X[kolejnosc[ile:]], Y[kolejnosc[ile:]]
+            sample_order = rng.permutation(len(X))
+            n_held_out = int(self.validation_fraction * len(X))
+            X_val, Y_val = X[sample_order[:n_held_out]], Y[sample_order[:n_held_out]]
+            X, Y = X[sample_order[n_held_out:]], Y[sample_order[n_held_out:]]
         else:
             X_val = np.asarray(X_val, dtype=float)
             Y_val = np.asarray(Y_val, dtype=int)
-        ile_walidacja = len(X_val)
+        n_val = len(X_val)
 
-        self.srednia_ = X.mean(axis=0)
-        self.odchylenie_ = X.std(axis=0)
-        self.odchylenie_[self.odchylenie_ == 0] = 1
+        self.mean_ = X.mean(axis=0)
+        self.std_ = X.std(axis=0)
+        self.std_[self.std_ == 0] = 1
         if self.standardize == "auto":
             # standaryzacja rzadkich cech binarnych (medical, enron) pogarszała wyniki
-            cechy_binarne = np.all((X == 0) | (X == 1), axis=0)
-            self.srednia_[cechy_binarne] = 0
-            self.odchylenie_[cechy_binarne] = 1
+            binary_features = np.all((X == 0) | (X == 1), axis=0)
+            self.mean_[binary_features] = 0
+            self.std_[binary_features] = 1
         elif not self.standardize:
-            self.srednia_[:] = 0
-            self.odchylenie_[:] = 1
+            self.mean_[:] = 0
+            self.std_[:] = 1
 
-        X_tren = self._przygotuj_X(X)
-        Y_tren = torch.tensor(Y, dtype=torch.float32, device=self.device_)
-        X_wal = self._przygotuj_X(X_val)
-        Y_wal = torch.tensor(Y_val, dtype=torch.float32, device=self.device_)
+        X_train_t = self._prepare_X(X)
+        Y_train_t = torch.tensor(Y, dtype=torch.float32, device=self.device_)
+        X_val_t = self._prepare_X(X_val)
+        Y_val_t = torch.tensor(Y_val, dtype=torch.float32, device=self.device_)
 
-        self.A_ = torch.tensor(zbuduj_graf(Y, self.adjacency), dtype=torch.float32, device=self.device_)
+        self.A_ = torch.tensor(build_label_graph(Y, self.adjacency), dtype=torch.float32, device=self.device_)
 
-        self.siec_ = SiecCLIF(X.shape[1], Y.shape[1], self.d_e, self.d_z).to(self.device_)
-        optymalizator = torch.optim.Adam(self.siec_.parameters(), lr=self.lr,
-                                         weight_decay=self.weight_decay)
+        self.network_ = CLIFNetwork(X.shape[1], Y.shape[1], self.d_e, self.d_z).to(self.device_)
+        optimizer = torch.optim.Adam(self.network_.parameters(), lr=self.lr,
+                                     weight_decay=self.weight_decay)
         bce = nn.BCEWithLogitsLoss()
 
-        najlepsza_strata = float("inf")
-        najlepsze_wagi = copy.deepcopy(self.siec_.state_dict())
-        epoki_bez_poprawy = 0
+        best_val_loss = float("inf")
+        best_weights = copy.deepcopy(self.network_.state_dict())
+        epochs_without_improvement = 0
 
-        for epoka in range(self.n_epochs):
-            self.siec_.train()
-            pomieszane = rng.permutation(len(X_tren))
-            for start in range(0, len(X_tren), self.batch_size):
-                batch = torch.as_tensor(pomieszane[start:start + self.batch_size], device=self.device_)
-                logity, E = self.siec_(X_tren[batch], self.A_)
-                strata = bce(logity, Y_tren[batch]) + self.lambda_le * strata_wektorow_etykiet(E, self.A_)
+        for epoch in range(self.n_epochs):
+            self.network_.train()
+            shuffled_idx = rng.permutation(len(X_train_t))
+            for start in range(0, len(X_train_t), self.batch_size):
+                batch = torch.as_tensor(shuffled_idx[start:start + self.batch_size], device=self.device_)
+                logits, E = self.network_(X_train_t[batch], self.A_)
+                loss = bce(logits, Y_train_t[batch]) + self.lambda_le * label_embedding_loss(E, self.A_)
 
-                optymalizator.zero_grad()
-                strata.backward()
-                optymalizator.step()
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
 
-            if ile_walidacja == 0:
+            if n_val == 0:
                 continue
-            self.siec_.eval()
+            self.network_.eval()
             with torch.no_grad():
-                logity_wal, _ = self.siec_(X_wal, self.A_)
-                strata_wal = bce(logity_wal, Y_wal).item()
+                val_logits, _ = self.network_(X_val_t, self.A_)
+                val_loss = bce(val_logits, Y_val_t).item()
 
-            if strata_wal < najlepsza_strata:
-                najlepsza_strata = strata_wal
-                najlepsze_wagi = copy.deepcopy(self.siec_.state_dict())
-                epoki_bez_poprawy = 0
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                best_weights = copy.deepcopy(self.network_.state_dict())
+                epochs_without_improvement = 0
             else:
-                epoki_bez_poprawy += 1
+                epochs_without_improvement += 1
 
             if self.verbose:
-                print(f"epoka {epoka + 1}: strata walidacyjna = {strata_wal:.4f}")
-            if epoki_bez_poprawy >= self.patience:
+                print(f"epoka {epoch + 1}: strata walidacyjna = {val_loss:.4f}")
+            if epochs_without_improvement >= self.patience:
                 break
 
-        if ile_walidacja > 0:
-            self.siec_.load_state_dict(najlepsze_wagi)
-        self.n_epochs_ = epoka + 1
+        if n_val > 0:
+            self.network_.load_state_dict(best_weights)
+        self.n_epochs_ = epoch + 1
         return self
 
     def predict_proba(self, X):
-        X = self._przygotuj_X(np.asarray(X, dtype=float))
-        self.siec_.eval()
+        X = self._prepare_X(np.asarray(X, dtype=float))
+        self.network_.eval()
         with torch.no_grad():
-            logity, _ = self.siec_(X, self.A_)
-        return torch.sigmoid(logity).cpu().numpy()
+            logits, _ = self.network_(X, self.A_)
+        return torch.sigmoid(logits).cpu().numpy()
 
     def predict(self, X):
         return (self.predict_proba(X) >= 0.5).astype(int)
 
     def label_embeddings(self):
-        self.siec_.eval()
+        self.network_.eval()
         with torch.no_grad():
-            return self.siec_.wektory_etykiet(self.A_).cpu().numpy()
+            return self.network_.compute_label_embeddings(self.A_).cpu().numpy()
