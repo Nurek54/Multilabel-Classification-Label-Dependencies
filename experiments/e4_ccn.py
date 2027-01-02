@@ -43,7 +43,6 @@ def main(datasets):
 
         for split_id, s in enumerate(splits):
             X_train, Y_train = X[s["train_inner"]], Y[s["train_inner"]]
-            X_train_full, Y_train_full = X[s["train"]], Y[s["train"]]
             X_val,   Y_val   = X[s["val"]],         Y[s["val"]]
             X_test,  Y_test  = X[s["test"]],        Y[s["test"]]
 
@@ -74,7 +73,7 @@ def main(datasets):
 
                 final_model = MODELS[clf](split_id, best_params)
                 start = time.perf_counter()
-                final_model.fit(X_train_full, Y_train_full)
+                final_model.fit(X_train, Y_train)
                 fit_time = time.perf_counter() - start
                 Y_proba = final_model.predict_proba(X_test)
                 Y_pred = (Y_proba >= 0.5).astype(int)
